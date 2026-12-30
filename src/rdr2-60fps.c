@@ -66,19 +66,19 @@
 
 /* Title ids the 1.32 "Unlock FPS" patch is published for (same address). */
 static const char *const TITLE_IDS[] = {"CUSA08519", "CUSA03041", "CUSA08568"};
-#define WANT_APP_VER "01.32"
+#define WANT_APP_VER "01.00"
 
-#define PATCH_RVA        0x5453029u  /* 0x05853029 - 0x400000 */
+#define PATCH_RVA        0x468EE1Fu  /* 0x05853029 - 0x400000 */
 #define IMG_BASE_DEFAULT 0x400000u   /* PS4 eboot base; fast path only */
 
 /* 64 bytes of the clean 1.32 eboot around the target (target at +32):
  *   mov eax,[rip+..]; mov edi,[rip+..]; lea esi,[rax-1]; test eax,eax;
  *   cmove esi,eax  <- target;  call ..; test eax,eax; js .. */
 static const uint8_t PATCH_CTX[64] = {
-    0x89,0x04,0xe9,0x49,0xff,0xc5,0x4d,0x39,0xf5,0x0f,0x82,0xe8,0xfd,0xff,0xff,0x8b,
-    0x05,0xb2,0xcf,0xd5,0x03,0x8b,0x3d,0xcc,0xd9,0xd6,0x03,0x8d,0x70,0xff,0x85,0xc0,
-    0x0f,0x44,0xf0,0xe8,0x2f,0xad,0x70,0x01,0x85,0xc0,0x0f,0x88,0xac,0x10,0x00,0x00,
-    0x44,0x8b,0x05,0x68,0xcf,0xd5,0x03,0x44,0x8b,0x0d,0x65,0xcf,0xd5,0x03,0x48,0x8d
+    0xff,0x0f,0x82,0xea,0xfd,0xff,0xff,0x4c,0x8b,0xb5,0x78,0xfe,0xff,0xff,0x8b,0x3d,
+    0x25,0xca,0xa8,0x03,0x41,0x8b,0x86,0xb8,0x00,0x00,0x00,0x8d,0x70,0xff,0x85,0xc0,
+    0x0f,0x44,0xf0,0xe8,0xc9,0x55,0x3e,0x01,0x85,0xc0,0x0f,0x88,0x30,0x0a,0x00,0x00,
+    0x45,0x8b,0x86,0x94,0x00,0x00,0x00,0x45,0x8b,0x8e,0x98,0x00,0x00,0x00,0x48,0x8d
 };
 #define CTX_OFF   32
 #define PATCH_LEN 3
@@ -137,7 +137,7 @@ static const uint32_t RATIO_DEN[RES_MAX_INDEX] = {2, 3, 4, 5, 6, 8, 10, 12, 15, 
 
 /* overridable only for the host-side tests in test/ */
 #ifndef LOG_DIR
-#define LOG_DIR  "/data/rdr2-60fps"
+#define LOG_DIR  "/mnt/usb0"
 #endif
 #define LOG_PATH LOG_DIR "/rdr2-60fps.log"
 #define CONF_PATH LOG_DIR "/scale.txt"
@@ -562,7 +562,7 @@ static int wait_for_game(struct fg_info *fg, int *already_open) {
 
 /* ------------------------------------------------------------ resolution */
 
-static int g_fake4k = 1;     /* game believes the TV is 4K (1080p TVs) */
+static int g_fake4k = 0;     /* game believes the TV is 4K (1080p TVs) */
 static int g_scale_2160 = 0; /* PC Resolution Scale index for 4K */
 
 /* Reads "fake4k=" and "2160p=" lines; writes the defaults if the file
@@ -1042,7 +1042,39 @@ int main(void) {
         return finish(EXIT_UNEXPECTED);
     }
 
+        /* 5a) patch 1080p table flip_rate (2 -> 1) in v1.00 at base + 0x5be7870 */
+    {
+        uint64_t b_real = 0;
+        uint8_t tbl_cur[20] = {0};
+        const uint8_t one[4] = {1, 0, 0, 0};
+        if (!eboot_base(fg.pid, &b_real) &&
+            !proc_read(fg.pid, b_real + 0x5be7860, tbl_cur, sizeof(tbl_cur))) {
+            uint32_t w = get32le(tbl_cur + 4);
+            uint32_t h = get32le(tbl_cur + 8);
+            uint32_t old_flip = get32le(tbl_cur + 16);
+            logmsg("INFO", "v1.00 table @ 0x%llx: w=%u h=%u flip_rate=%u",
+                   (unsigned long long)(b_real + 0x5be7860), w, h, old_flip);
+            if (w == 1920 && h == 1080) {
+                if (proc_write(fg.pid, b_real + 0x5be7870, one, 4) == 0) {
+                    uint8_t rb[4] = {0};
+                    if (!proc_read(fg.pid, b_real + 0x5be7870, rb, 4) &&
+                        get32le(rb) == 1) {
+                        notify("v1.00 flip_rate: %u -> 1 (verified)", old_flip);
+                        logmsg("OK", "flip_rate verified = 1 at 0x%llx",
+                               (unsigned long long)(b_real + 0x5be7870));
+                    } else {
+                        notify("v1.00 flip_rate write NOT verified!");
+                    }
+                } else {
+                    notify("v1.00 flip_rate write failed!");
+                }
+            } else {
+                notify("v1.00 table mismatch: %ux%u", w, h);
+            }
+        }
+    }
     /* 5) write + read back */
+/* 5) write + read back */
     rc = apply_patch(fg.pid, target, &tries);
     if (rc == -2) {
         notify("bytes changed under us. Nothing changed.");
